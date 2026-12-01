@@ -55,4 +55,4 @@ image:
 
 documentation:
 	zensical build
-	putfs sync ./site putfs://static.darc.zone/docs.investigraph.dev/lib/memorious
+	putfs sync --delete ./site putfs://static.darc.zone/darc.li/docs/memorious
