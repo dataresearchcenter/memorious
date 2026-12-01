@@ -310,7 +310,8 @@ def lakehouse(context: Context, data: dict[str, Any]) -> None:
     Args:
         context: The crawler context.
         data: Must contain content_hash from a fetched response. An optional
-            `id` is used as the id of the file entity.
+            `id` is used as the id of the file entity, FtM properties in it
+            (e.g. `title`, `fileName`) take precedence over the file's own.
 
     Params:
         compute_path (optional): Configure how file keys are computed.
@@ -381,22 +382,9 @@ def lakehouse(context: Context, data: dict[str, Any]) -> None:
             info = info.model_copy(
                 update={"name": file_name, "key": file_key, "mimetype": mimetype}
             )
-            file_entities = list(
-                make_file_entities(info, checksum, context.crawler.name)
+            file_entities = make_file_entities(
+                info, checksum, context.crawler.name, data.get("id"), data
             )
-            # apply ftm properties from data to the file (last) entity
-            file_entity = file_entities[-1]
-            # an explicit `id` in data sets the file entity id (may be non-str).
-            # Rebuild instead of setting `.id`, as statements bind the id on add
-            if data.get("id"):
-                file_entity = make_entity(
-                    {**file_entity.to_dict(), "id": str(data["id"])},
-                    default_dataset=context.crawler.name,
-                )
-                file_entities[-1] = file_entity
-            for prop in file_entity.schema.properties:
-                if prop in data:
-                    file_entity.add(prop, data[prop])
             context.entities.add_many(file_entities, origin=tag.CRAWL_ORIGIN)
             # check for entities in payload
             entities = data.get("entities", [])

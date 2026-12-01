@@ -512,11 +512,14 @@ def test_lakehouse_metadata_per_source(context, mocker, httpbin_url):
 
 
 def test_lakehouse_explicit_id(context, mocker, httpbin_url):
-    """An `id` in data is the file entity id, payload entities can refer to it."""
+    """An `id` in data is the file entity id, payload entities can refer to it.
+    FtM properties in data win over the file's own."""
     # unique content and id per run, the test dataset persists across tests
     data = context.http.get(f"{httpbin_url}/uuid").serialize()
     content_hash = data["content_hash"]
     data["id"] = uuid4().int  # non-str, like a source db id
+    data["title"] = "Moby Dick"
+    data["fileName"] = "moby-dick.json"
     file_id = str(data["id"])
     mention_id = f"mention-{file_id}"
     data["entities"] = [
@@ -535,7 +538,8 @@ def test_lakehouse_explicit_id(context, mocker, httpbin_url):
     assert file_entity is not None
     assert file_entity.schema.name == "Document"
     assert file_entity.first("contentHash") == content_hash
-    assert file_entity.first("fileName") == "uuid"
+    assert file_entity.first("title") == "Moby Dick"
+    assert file_entity.get("fileName") == ["moby-dick.json"]
     mention = repo.get(mention_id)
     assert mention is not None
     assert mention.first("document") == file_id
