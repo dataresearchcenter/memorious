@@ -81,20 +81,15 @@ memorious run -c my_crawler.yml --concurrency 8
 memorious run -c my_crawler.yml --flush
 ```
 
-`memorious run` embeds its own worker. To process jobs with separate,
-long-lived workers instead, start them with procrastinate's CLI:
+`memorious run` embeds its own worker. To process jobs with separate, long-lived workers instead, start them with procrastinate's CLI:
 
 ```bash
 procrastinate worker -q memorious
 ```
 
-Custom Python operations are referenced from the pipeline with `module:function`
-syntax (e.g. `mypackage.ops:my_func` or `./src/ops.py:my_func`) — there is no
-command-line flag for them.
+Custom Python operations are referenced from the pipeline with `module:function` syntax (e.g. `mypackage.ops:my_func` or `./src/ops.py:my_func`) – there is no command-line flag for them.
 
-Incremental mode (skipping already-processed items) is on by default and is
-controlled by the `MEMORIOUS_INCREMENTAL` setting, not a CLI flag. See
-[Incremental Crawling](incremental.md).
+Incremental mode (skipping already-processed items) is on by default and is controlled by the `MEMORIOUS_INCREMENTAL` setting, not a CLI flag. See [Incremental Crawling](incremental.md).
 
 ## Common Patterns
 

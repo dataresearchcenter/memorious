@@ -14,17 +14,55 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
 
+from anystore.store.resource import UriResource
 from anystore.util import join_relpaths, make_checksum
+from banal import hash_data
 from ftm_lakehouse.core.conventions import tag
+from ftm_lakehouse.helpers.file import make_file_entities
 from ftmq.util import make_entity
 from normality import safe_filename
+from pydantic_core import to_json
 from rigour.mime import normalize_mimetype
 
 from memorious.helpers.template import render_template
 from memorious.operations import register
 
 if TYPE_CHECKING:
+    from followthemoney import StatementEntity
+    from ftm_lakehouse.repository import ArchiveRepository
+
     from memorious.logic.context import Context
+
+META_PREFIX = "memorious"
+"""File metadata path prefix relative to the blob's archive directory"""
+
+
+def store_lakehouse_file(
+    archive: ArchiveRepository,
+    data: dict[str, Any],
+    key: str,
+    name: str,
+    mimetype: str,
+    meta_key: str,
+) -> list[StatementEntity]:
+    """Store a fetched file (`data["content_hash"]`) in the lakehouse archive,
+    with `data` as json next to it under `meta_key` (one file per source, as
+    the same blob can have many), and return the `Folder` entities of `key`
+    followed by the file entity: its id is `data["id"]` if given, and FtM
+    properties in `data` take precedence over the file's own."""
+    # If the archive is the same as the memorious intermediary archive (which
+    # is the default), the blob already exists and is not stored again.
+    uri = archive.to_uri(data["content_hash"])
+    checksum = archive.store(uri, checksum=data["content_hash"])
+    meta = {**data, "name": name, "key": key, "mimetype": mimetype}
+    meta_path = f"{META_PREFIX}/{hash_data(meta_key)}.json"
+    # pydantic's json: crawler ids can exceed 64 bit, callers pass dates
+    archive.put_data(checksum, meta_path, to_json(meta))
+    info = UriResource(uri).info()
+    info = info.model_copy(update={"name": name, "key": key, "mimetype": mimetype})
+    return list(
+        make_file_entities(info, checksum, archive.dataset, data.get("id"), data)
+    )
 
 
 def _get_directory_path(context: Context) -> str:
@@ -162,7 +200,7 @@ def _compute_file_path(
         dir_part = os.path.dirname(path)
         name_part = os.path.basename(path)
         if not name_part:
-            name_part = data.get('title') or 'index'
+            name_part = data.get("title") or "index"
 
         # Optionally include domain
         if include_domain:
@@ -303,7 +341,9 @@ def lakehouse(context: Context, data: dict[str, Any]) -> None:
 
     Args:
         context: The crawler context.
-        data: Must contain content_hash from a fetched response.
+        data: Must contain content_hash from a fetched response. An optional
+            `id` is used as the id of the file entity, FtM properties in it
+            (e.g. `title`, `fileName`) take precedence over the file's own.
 
     Params:
         compute_path (optional): Configure how file keys are computed.
@@ -354,32 +394,24 @@ def lakehouse(context: Context, data: dict[str, Any]) -> None:
         # apply ftm properties
         data["sourceUrl"] = data.get("sourceUrl", data.get("url"))
 
-        # Store file in lakehouse archive with metadata. If the archive is the
-        # same as the memorious intermediary archive (which is the default), the
-        # file already exists and only the metadata is stored.
-        with result.local_path_response() as lp:
-            file = context.archive.store(
-                lp,
-                name=file_name,
-                key=file_key,
-                mimetype=mimetype,
-                **data,
-            )
-            # if file_key == "legal/de/datenschutzerklaerung-openaleph":
-            #     import ipdb; ipdb.set_trace()
+        # metadata keyed by the incremental key
+        meta_key = data.get("_emit_cache_key") or data.get("request_id") or file_key
+        file_entities = store_lakehouse_file(
+            context.archive, data, file_key, file_name, mimetype, meta_key
+        )
 
-        # Generate entities
-        make_entities = context.params.get("make_entities", True)
-        if make_entities:
-            context.entities.add_many(file.make_entities(), origin=tag.CRAWL_ORIGIN)
+        if context.params.get("make_entities", True):
+            context.entities.add_many(file_entities, origin=tag.CRAWL_ORIGIN)
             # check for entities in payload
             entities = data.get("entities", [])
-            entities = [make_entity(e, context.crawler.name) for e in entities]
+            entities = [
+                make_entity(e, default_dataset=context.crawler.name) for e in entities
+            ]
             if entities:
                 context.entities.add_many(entities, origin=tag.CRAWL_ORIGIN)
 
         context.log.info(
-            "Store [lakehouse]", file=file_name, key=file_key, checksum=file.checksum
+            "Store [lakehouse]", file=file_name, key=file_key, checksum=content_hash
         )
 
         # Mark incremental completion

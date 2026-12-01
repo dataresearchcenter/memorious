@@ -24,7 +24,7 @@ from ftm_lakehouse import get_archive, get_entities
 from ftm_lakehouse.repository import ArchiveRepository, EntityRepository
 from structlog.stdlib import BoundLogger
 
-from memorious.core import get_cache, get_tags
+from memorious.core import get_cache, get_cdx, get_tags
 from memorious.env import Env
 from memorious.logic.check import ContextCheck
 from memorious.settings import Settings
@@ -35,7 +35,6 @@ if TYPE_CHECKING:
     from memorious.logic.http import ContextHttp
     from memorious.model.stage import CrawlerStage
 
-DEFAULT_ORIGIN = "memorious"
 CACHE_ORIGIN = "memorious-cache"
 
 
@@ -98,6 +97,7 @@ class BaseContext:
         self.env = Env()
         self.archive = get_archive(dataset)
         self.tags = get_tags(dataset)
+        self.cdx = get_cdx(dataset)
         self.cache = get_cache()
 
         self.http = ContextHttp(self)
@@ -201,18 +201,9 @@ class BaseContext:
         self.mark_incremental(*criteria)
         return False
 
-    def store_file(
-        self,
-        file_path: str | Path,
-        origin: str | None = DEFAULT_ORIGIN,
-        checksum: str | None = None,
-        **kwargs,
-    ) -> str:
+    def store_file(self, file_path: str | Path, checksum: str | None = None) -> str:
         """Put a file into permanent storage so it can be visible to other stages."""
-        file_info = self.archive.store(
-            file_path, checksum=checksum, origin=origin or DEFAULT_ORIGIN, **kwargs
-        )
-        return file_info.checksum
+        return self.archive.store(file_path, checksum=checksum)
 
     def store_data(self, data: Any, checksum: str | None = None) -> str:
         if isinstance(data, (BinaryIO, BytesIO, BufferedReader)):

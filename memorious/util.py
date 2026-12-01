@@ -36,11 +36,14 @@ def make_url_key(
     url = unquote(url)
     parts = urlsplit(url)
     # Hard defragging, as per rfc7230, fragments are client-side only:
-    # "The target URI excludes the reference's fragment component, if any,since 
+    # "The target URI excludes the reference's fragment component, if any,since
     # fragment identifiers are reserved for client-side processing."
     url = urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
     method = method or "GET"
-    key_parts = [method.upper(), parts.netloc, parts.path.strip("/")]
+    # no empty or dot segments: a key can't hold `..` or a url nested in the
+    # path (`web.archive.org/web/<ts>/https://...`), the hash keeps it unique
+    path = "/".join(s for s in parts.path.split("/") if s not in ("", ".", ".."))
+    key_parts = [method.upper(), parts.netloc, path]
     if parts.query:
         key_parts.append(hash_data(parts.query))
     if content:

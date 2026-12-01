@@ -24,14 +24,11 @@ from memorious.core import get_rate_limit, settings
 from memorious.exc import ParseError
 from memorious.helpers.dates import parse_date
 from memorious.helpers.ua import UserAgent
+from memorious.logic.cdx import make_capture, put_capture
 from memorious.logic.mime import NON_HTML
+from memorious.logic.warc import build_warc, read_warc, warc_path
 from memorious.model.session import SessionModel
 from memorious.util import make_url_key
-from memorious.logic.warc import build_warc
-
-from warcio.archiveiterator import ArchiveIterator
-
-import contextlib
 
 if TYPE_CHECKING:
     from memorious.logic.context import BaseContext
@@ -240,14 +237,15 @@ class ContextHttpResponse:
             # Build headers for conditional request
             extra_headers: dict[str, str] = {}
             if existing is not None:
-                headers = existing.get("headers", {})
-                last_modified = headers.get("last-modified")
+                last_modified = existing.get("last_modified")
                 if last_modified:
                     extra_headers["If-Modified-Since"] = last_modified
 
-                etag = headers.get("etag")
+                etag = existing.get("etag")
                 if etag:
                     extra_headers["If-None-Match"] = etag
+            # a 304 only refers to the cached capture if it was asked for
+            conditional = bool(extra_headers)
 
             # Add Range header for resumable downloads
             if self.partial_bytes > 0:
@@ -274,7 +272,7 @@ class ContextHttpResponse:
             )
 
             if (
-                existing is not None
+                conditional
                 and response.status_code == 304
                 and self.context.archive.exists(existing["content_hash"])
             ):
@@ -282,7 +280,7 @@ class ContextHttpResponse:
                     "Using cached HTTP response", url=str(response.url)
                 )
                 response.close()
-                self.apply_data(existing)
+                self.apply_data(self._load_cached(existing))
             elif self.partial_bytes > 0 and response.status_code == 200:
                 # Server doesn't support Range requests - reset partial state
                 self.context.log.debug(
@@ -336,29 +334,30 @@ class ContextHttpResponse:
             start_byte = self.partial_path.stat().st_size
             temp_path = self.partial_path
 
-        # content_hash = sha256()
+        content_hash = sha256()
 
         # If resuming, hash existing content first
-        # if start_byte > 0 and temp_path.exists():
-        #     with open(temp_path, "rb") as f:
-        #         while chunk := f.read(CHUNK_SIZE):
-        #             content_hash.update(chunk)
+        if start_byte > 0 and temp_path.exists():
+            with open(temp_path, "rb") as f:
+                while chunk := f.read(CHUNK_SIZE):
+                    content_hash.update(chunk)
 
         try:
             # Stream to temp file (append if resuming, write if fresh)
             mode = "ab" if start_byte > 0 else "wb"
             with open(temp_path, mode) as f:
-                for chunk in self.response.iter_raw(chunk_size=CHUNK_SIZE):
+                for chunk in self.response.iter_bytes(chunk_size=CHUNK_SIZE):
+                    content_hash.update(chunk)
                     f.write(chunk)
 
-            # Complete - store in archive
-            # self._content_hash = content_hash.hexdigest()
-            # self.context.store_data(temp_path.open("rb"), checksum=self._content_hash)
-            warc_path = build_warc(self.request, self.response, temp_path)
-            self._content_hash = self.context.store_file(warc_path)
+            # Complete - store the body in the archive, the exchange as WARC
+            self._content_hash = content_hash.hexdigest()
+            length = temp_path.stat().st_size
+            with temp_path.open("rb") as fh:
+                self.context.store_data(fh, checksum=self._content_hash)
+            self._store_capture(length)
 
-            # Cleanup temp files on success
-            warc_path.unlink(missing_ok=True)
+            # Cleanup temp file on success
             temp_path.unlink(missing_ok=True)
 
         except httpx.HTTPError:
@@ -373,12 +372,48 @@ class ContextHttpResponse:
                 )
             raise  # Re-raise for fetch.py to handle retry
 
-        # Cache HTTP metadata via tags for conditional requests
-        if self.http.cache and self.ok and self.request_id:
-            self.context.set_tag(self.request_id, self.serialize())
-
-        self.retrieved_at = datetime.now(timezone.utc).isoformat()
         return self._content_hash
+
+    def _store_capture(self, length: int) -> None:
+        """Store the WARC sidecar of the fetched response, index it in the CDX
+        and point the HTTP cache tag to it."""
+        assert self.response is not None and self._content_hash is not None
+        now = datetime.now(timezone.utc)
+        self.retrieved_at = now.isoformat()
+        request_id = self.request_id
+        if request_id is None:
+            return
+        path = warc_path(request_id, now)
+        warc = build_warc(self.response, self._content_hash, length, now)
+        self.context.archive.put_data(self._content_hash, path, warc)
+        capture = make_capture(
+            url=str(self.response.url),
+            method=self.response.request.method,
+            status=self.response.status_code,
+            mime=self.content_type,
+            content_hash=self._content_hash,
+            filename=path,
+            length=len(warc),
+            etag=self.headers.get("etag"),
+            last_modified=self.headers.get("last-modified"),
+        )
+        put_capture(self.context.cdx, request_id, now, capture)
+        # HTTP cache tag for conditional requests: the latest capture (a 304
+        # the crawler asked for itself has no body to cache)
+        if self.http.cache and self.ok and self.status_code != 304:
+            self.context.set_tag(
+                request_id, {**capture, "content_hash": self._content_hash}
+            )
+
+    def _load_cached(self, existing: dict[str, Any]) -> dict[str, Any]:
+        """Load the response state of the capture an HTTP cache tag points to."""
+        content_hash = existing["content_hash"]
+        warc = self.context.archive.get_data(content_hash, existing["filename"])
+        return {
+            **read_warc(warc),
+            "request_id": self.request_id,
+            "content_hash": content_hash,
+        }
 
     def _rate_limit(self, url: str) -> None:
         """Apply rate limiting for the request URL."""
@@ -500,20 +535,11 @@ class ContextHttpResponse:
 
     @cached_property
     def raw(self) -> bytes | None:
-        """Get decoded response body from the stored WARC.
-
-        The payload must be read while the archive file handle is open:
-        ArchiveIterator records are only valid for the current record.
-        content_stream() honors Content-Encoding, so this returns the
-        decoded body (what text/html/json downstream expect).
-        """
+        """Get raw response content from archive."""
         if self.content_hash is None:
             return None
         with self.context.open(self.content_hash) as fh:
-            for record in ArchiveIterator(fh):
-                if record.rec_type == "response":
-                    return record.content_stream().read()
-        return None
+            return fh.read()
 
     @cached_property
     def text(self) -> str | None:
@@ -566,18 +592,6 @@ class ContextHttpResponse:
         if self.content_hash is None:
             raise ValueError("No content available")
         return self.context.local_path(self.content_hash)
-    
-    @contextlib.contextmanager
-    def local_path_response(self) -> ContextManager[Path]:
-        """Provide response (without WARC header) as a local file path (for operations that need file paths)."""
-        if self.content_hash is None:
-            raise ValueError("No content available")
-        tmp = Path(self.context.work_path) / f"{self.content_hash}_response"
-        tmp.write_bytes(self.raw)
-        try:
-            yield tmp
-        finally:
-            tmp.unlink(missing_ok=True)
 
     def __enter__(self):
         return self
