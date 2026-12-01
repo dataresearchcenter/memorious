@@ -24,7 +24,7 @@ from ftm_lakehouse import get_archive, get_entities
 from ftm_lakehouse.repository import ArchiveRepository, EntityRepository
 from structlog.stdlib import BoundLogger
 
-from memorious.core import get_cache, get_tags
+from memorious.core import get_cache, get_cdx, get_tags
 from memorious.env import Env
 from memorious.logic.check import ContextCheck
 from memorious.settings import Settings
@@ -97,6 +97,7 @@ class BaseContext:
         self.env = Env()
         self.archive = get_archive(dataset)
         self.tags = get_tags(dataset)
+        self.cdx = get_cdx(dataset)
         self.cache = get_cache()
 
         self.http = ContextHttp(self)

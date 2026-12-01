@@ -89,8 +89,11 @@ flowchart TD
 # URL deduplication (per-run)
 {crawler}/{run_id}/GET/example.com/path/to/page/a1b2c3d4...
 
-# HTTP response cache (per-crawler)
+# HTTP response cache (per-crawler): the latest capture of a request
 {crawler}/GET/example.com/path/to/page/a1b2c3d4...
+
+# CDX capture index (`cdx` tag tenant, one entry per capture)
+GET/example.com/path/to/page/a1b2c3d4.../20261201173112
 
 # Emit deduplication (per-crawler)
 {crawler}/emit/GET/example.com/path/to/page/a1b2c3d4...
@@ -110,7 +113,7 @@ export MEMORIOUS_INCREMENTAL=false
 export MEMORIOUS_INCREMENTAL=true
 ```
 
-Incremental mode is controlled by this setting only — there is no CLI flag:
+Incremental mode is controlled by this setting only – there is no CLI flag:
 
 ```bash
 # Run with incremental mode (default)
@@ -211,15 +214,11 @@ The `skip_incremental()` method:
 - Returns `False` if it's new (process it)
 - Automatically marks the criteria as processed when returning `False`
 
-Note that `skip_incremental()` marks eagerly, before the operation actually
-runs. For a two-phase check/mark (mark only after processing succeeded), use
-`context.check_incremental(*criteria)` and `context.mark_incremental(*criteria)`
-directly.
+Note that `skip_incremental()` marks eagerly, before the operation actually runs. For a two-phase check/mark (mark only after processing succeeded), use `context.check_incremental(*criteria)` and `context.mark_incremental(*criteria)` directly.
 
 ## Standalone Fetch API
 
-The standalone fetch API (`fetch()`, `FetchClient`) supports incremental
-skipping via a manually specified cache key:
+The standalone fetch API (`fetch()`, `FetchClient`) supports incremental skipping via a manually specified cache key:
 
 ```python
 from memorious import fetch, create_fetch_client
@@ -236,18 +235,12 @@ with create_fetch_client(dataset="my-scraper") as client:
 
 Semantics:
 
-- The cache key is stored as `{dataset}/inc/{cache_key}` — the same tag
-  namespace `skip_incremental()` uses, scoped per dataset.
-- Skipping requires `incremental=True` (the default). With
-  `incremental=False`, requests are never skipped, but successful ones are
-  still marked — useful for backfill runs feeding later incremental runs.
-- The key is marked **after** a successful response (`response.ok`), so
-  failed requests and HTTP errors (4xx/5xx) are retried on the next run.
-- `cache_key` forces eager execution (`lazy` is ignored) so the outcome is
-  known before marking.
+- The cache key is stored as `{dataset}/inc/{cache_key}` – the same tag namespace `skip_incremental()` uses, scoped per dataset.
+- Skipping requires `incremental=True` (the default). With `incremental=False`, requests are never skipped, but successful ones are still marked – useful for backfill runs feeding later incremental runs.
+- The key is marked **after** a successful response (`response.ok`), so failed requests and HTTP errors (4xx/5xx) are retried on the next run.
+- `cache_key` forces eager execution (`lazy` is ignored) so the outcome is known before marking.
 
-To defer marking until your own processing succeeded, check and mark
-explicitly instead of passing `cache_key` to the request:
+To defer marking until your own processing succeeded, check and mark explicitly instead of passing `cache_key` to the request:
 
 ```python
 with create_fetch_client(dataset="my-scraper") as client:
@@ -270,6 +263,24 @@ export MEMORIOUS_TAGS_URI=file:///data/memorious/tags
 
 # Default: stored in the archive
 ```
+
+## HTTP Archive: Body Blobs, WARC and CDX
+
+Each fetched response is stored in two parts:
+
+- **Body**: the decoded body as a blob under its sha256 (`content_hash`), stored once per content.
+- **WARC sidecar**: the HTTP exchange of one capture, next to the body blob at `warc/{hash(request_id)}/{timestamp}.warc.gz` – a headers-only `revisit` record whose `WARC-Payload-Digest: sha256:{content_hash}` references the body blob, and the `request` record. `Content-Encoding` / `Transfer-Encoding` are dropped from the response headers (the body is decoded), `Authorization`, `Proxy-Authorization` and `Cookie` from the request headers. A request body is kept.
+
+Each capture is indexed in the `cdx` tag tenant under `{request_id}/{timestamp}` with a CDXJ-style value (`url`, `method`, `status`, `mime`, `digest`, `filename`, `offset`, `length`, `etag`, `last_modified`). List captures by key prefix:
+
+```python
+from memorious.logic import cdx
+
+cdx.iterate(context.cdx, "GET/example.com/")  # all captures on a host
+cdx.iterate(context.cdx, f"{request_id}/")  # captures of one request
+```
+
+The HTTP cache tag holds the latest capture. Its `etag` / `last_modified` are sent as conditional request headers, and on `304 Not Modified` the response is restored from the WARC sidecar. Tags from memorious 4.2 and earlier have no validators: the next request is a full fetch that rewrites the tag, the body blob is not stored again.
 
 ## Example: Full Incremental Pipeline
 
@@ -382,4 +393,4 @@ memorious run -c my_crawler.yml --flush
 crawler.flush_tags()
 ```
 
-This deletes all tags for the crawler, forcing a complete re-crawl and re-processing.
+This deletes all tags for the crawler, forcing a complete re-crawl and re-processing. The CDX index (like the archive) is kept.

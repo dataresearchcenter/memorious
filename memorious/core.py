@@ -19,6 +19,11 @@ def get_tags(dataset: str) -> TagStore:
     return _get_tags(dataset, settings.tags_uri, "memorious")
 
 
+def get_cdx(dataset: str) -> TagStore:
+    """Get the CDX capture index (own tenant, kept on `flush`)"""
+    return _get_tags(dataset, settings.tags_uri, "cdx")
+
+
 @cache
 def get_cache():
     """Get cached store instance for runtime cache (sessions, etc.)."""

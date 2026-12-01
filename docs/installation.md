@@ -97,8 +97,7 @@ export PROCRASTINATE_DB_URI=postgresql://user:pass@localhost/memorious
 export PROCRASTINATE_APP=memorious.tasks.app
 ```
 
-Start one or more long-lived workers with procrastinate's CLI, listening on the
-`memorious` queue:
+Start one or more long-lived workers with procrastinate's CLI, listening on the `memorious` queue:
 
 ```bash
 procrastinate worker -q memorious -c 4

@@ -681,13 +681,12 @@ def test_compute_file_path_url_path_error_no_url(context):
         _compute_file_path(context, data, "abc123hash", "file.pdf")
 
 
-def test_compute_file_path_url_path_error_no_filename(context):
-    """Test url_path raises error when URL has no filename."""
-    import pytest
-
+def test_compute_file_path_url_path_no_filename(context):
+    """Test url_path falls back to the title, then `index`, without a filename."""
     data = {"url": "https://example.com/", "headers": {}}
-    with pytest.raises(ValueError, match="Could not extract file name"):
-        _compute_file_path(context, data, "abc123hash", "file.pdf")
+    assert _compute_file_path(context, data, "abc123hash") == Path("index.bin")
+    data["title"] = "Report"
+    assert _compute_file_path(context, data, "abc123hash") == Path("Report.bin")
 
 
 def test_compute_file_path_template_error_no_template(context):

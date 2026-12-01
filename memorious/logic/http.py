@@ -24,7 +24,9 @@ from memorious.core import get_rate_limit, settings
 from memorious.exc import ParseError
 from memorious.helpers.dates import parse_date
 from memorious.helpers.ua import UserAgent
+from memorious.logic.cdx import make_capture, put_capture
 from memorious.logic.mime import NON_HTML
+from memorious.logic.warc import build_warc, read_warc, warc_path
 from memorious.model.session import SessionModel
 from memorious.util import make_url_key
 
@@ -235,14 +237,15 @@ class ContextHttpResponse:
             # Build headers for conditional request
             extra_headers: dict[str, str] = {}
             if existing is not None:
-                headers = existing.get("headers", {})
-                last_modified = headers.get("last-modified")
+                last_modified = existing.get("last_modified")
                 if last_modified:
                     extra_headers["If-Modified-Since"] = last_modified
 
-                etag = headers.get("etag")
+                etag = existing.get("etag")
                 if etag:
                     extra_headers["If-None-Match"] = etag
+            # a 304 only refers to the cached capture if it was asked for
+            conditional = bool(extra_headers)
 
             # Add Range header for resumable downloads
             if self.partial_bytes > 0:
@@ -269,7 +272,7 @@ class ContextHttpResponse:
             )
 
             if (
-                existing is not None
+                conditional
                 and response.status_code == 304
                 and self.context.archive.exists(existing["content_hash"])
             ):
@@ -277,7 +280,7 @@ class ContextHttpResponse:
                     "Using cached HTTP response", url=str(response.url)
                 )
                 response.close()
-                self.apply_data(existing)
+                self.apply_data(self._load_cached(existing))
             elif self.partial_bytes > 0 and response.status_code == 200:
                 # Server doesn't support Range requests - reset partial state
                 self.context.log.debug(
@@ -347,9 +350,12 @@ class ContextHttpResponse:
                     content_hash.update(chunk)
                     f.write(chunk)
 
-            # Complete - store in archive
+            # Complete - store the body in the archive, the exchange as WARC
             self._content_hash = content_hash.hexdigest()
-            self.context.store_data(temp_path.open("rb"), checksum=self._content_hash)
+            length = temp_path.stat().st_size
+            with temp_path.open("rb") as fh:
+                self.context.store_data(fh, checksum=self._content_hash)
+            self._store_capture(length)
 
             # Cleanup temp file on success
             temp_path.unlink(missing_ok=True)
@@ -366,12 +372,48 @@ class ContextHttpResponse:
                 )
             raise  # Re-raise for fetch.py to handle retry
 
-        # Cache HTTP metadata via tags for conditional requests
-        if self.http.cache and self.ok and self.request_id:
-            self.context.set_tag(self.request_id, self.serialize())
-
-        self.retrieved_at = datetime.now(timezone.utc).isoformat()
         return self._content_hash
+
+    def _store_capture(self, length: int) -> None:
+        """Store the WARC sidecar of the fetched response, index it in the CDX
+        and point the HTTP cache tag to it."""
+        assert self.response is not None and self._content_hash is not None
+        now = datetime.now(timezone.utc)
+        self.retrieved_at = now.isoformat()
+        request_id = self.request_id
+        if request_id is None:
+            return
+        path = warc_path(request_id, now)
+        warc = build_warc(self.response, self._content_hash, length, now)
+        self.context.archive.put_data(self._content_hash, path, warc)
+        capture = make_capture(
+            url=str(self.response.url),
+            method=self.response.request.method,
+            status=self.response.status_code,
+            mime=self.content_type,
+            content_hash=self._content_hash,
+            filename=path,
+            length=len(warc),
+            etag=self.headers.get("etag"),
+            last_modified=self.headers.get("last-modified"),
+        )
+        put_capture(self.context.cdx, request_id, now, capture)
+        # HTTP cache tag for conditional requests: the latest capture (a 304
+        # the crawler asked for itself has no body to cache)
+        if self.http.cache and self.ok and self.status_code != 304:
+            self.context.set_tag(
+                request_id, {**capture, "content_hash": self._content_hash}
+            )
+
+    def _load_cached(self, existing: dict[str, Any]) -> dict[str, Any]:
+        """Load the response state of the capture an HTTP cache tag points to."""
+        content_hash = existing["content_hash"]
+        warc = self.context.archive.get_data(content_hash, existing["filename"])
+        return {
+            **read_warc(warc),
+            "request_id": self.request_id,
+            "content_hash": content_hash,
+        }
 
     def _rate_limit(self, url: str) -> None:
         """Apply rate limiting for the request URL."""

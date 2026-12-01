@@ -35,6 +35,7 @@ dependencies = [
     "jq (>=1.13.0,<2.0.0)",
     "furl (>=2.1.4,<3.0.0)",
     "jinja2 (>=3.0.0,<4.0.0)",
+    "warcio (>=1.7.0,<2.0.0)",
     "ftm-lakehouse @ git+https://github.com/openaleph/ftm-lakehouse.git",
 ]
 

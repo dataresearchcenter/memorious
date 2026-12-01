@@ -6592,6 +6592,26 @@ platformdirs = ">=4.4,<5"
 python-discovery = ">=1.6.1"
 
 [[package]]
+name = "warcio"
+version = "1.8.2"
+description = "Streaming WARC (and ARC) IO library"
+optional = false
+python-versions = "*"
+groups = ["main"]
+files = [
+    {file = "warcio-1.8.2-py2.py3-none-any.whl", hash = "sha256:4fc9c12ed7e846dcb51103074d0aa964ea52a739fb95dd9f6f8a7db8388b0f01"},
+    {file = "warcio-1.8.2.tar.gz", hash = "sha256:03e2b024c9d08523dbed7363e97abe8d56918626c00a1b94c2864b919c1927c8"},
+]
+
+[package.dependencies]
+six = "*"
+
+[package.extras]
+all = ["brotlicffi (>=1.2.1.0)", "warcio[s3]"]
+s3 = ["aiohttp", "fsspec", "requests", "s3fs"]
+testing = ["botocore", "flask", "flask_cors", "hookdns", "httpbin (>=0.10.2)", "moto[s3] (>=4)", "pyOpenSSL (<26.2)", "pytest", "pytest-cov", "requests", "s3fs", "urllib3 (>=1.26.5,<1.26.16)", "warcio[s3]", "wsgiprox"]
+
+[[package]]
 name = "watchdog"
 version = "7.1.1"
 description = "Filesystem events monitoring"
@@ -7021,4 +7041,4 @@ sql = ["sqlalchemy"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.15"
-content-hash = "771157bfee7d24f69c13a4db755864954eb1dfbefbde08572160b66b8732ff8b"
+content-hash = "cc8d5be2966f7f8bf002b2423b30ac6f338abee2ff309143262ea2fe071c2e02"
