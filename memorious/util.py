@@ -36,7 +36,10 @@ def make_url_key(
     url = unquote(url)
     parts = urlsplit(url)
     method = method or "GET"
-    key_parts = [method.upper(), parts.netloc, parts.path.strip("/")]
+    # no empty or dot segments: a key can't hold `..` or a url nested in the
+    # path (`web.archive.org/web/<ts>/https://...`), the hash keeps it unique
+    path = "/".join(s for s in parts.path.split("/") if s not in ("", ".", ".."))
+    key_parts = [method.upper(), parts.netloc, path]
     if parts.query:
         key_parts.append(hash_data(parts.query))
     if content:
