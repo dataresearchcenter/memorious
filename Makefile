@@ -4,12 +4,15 @@ COMPOSE=docker compose -f docker-compose.dev.yml
 HTTPBIN := http://localhost:80
 
 
-.PHONY: all clean build dev rebuild test services shell image
+.PHONY: all clean build dev rebuild test services shell image bump
 
 all: clean
 
 install:
 	poetry install --with dev --all-extras
+
+bump:
+	poetry run cz bump
 
 clean:
 	rm -rf dist build .eggs
@@ -55,4 +58,4 @@ image:
 
 documentation:
 	zensical build
-	putfs sync --delete ./site putfs://static.darc.zone/darc.li/docs/memorious
+	putfs sync --delete ./site putfs://static.darc.host/darc.li/docs/memorious
