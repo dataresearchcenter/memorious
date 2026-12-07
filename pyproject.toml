@@ -30,11 +30,12 @@ dependencies = [
     "rigour (>=2.6.3,<3.0.0)",
     "ftmq (>=5.5.0,<6.0.0)",
     "anystore (>=1.7.0,<2.0.0)",
-    "openaleph-procrastinate (>=5.4.1,<6.0.0)",
+    "openaleph-procrastinate @ git+https://github.com/openaleph/openaleph-procrastinate",
     "httpx (>=0.28.1,<0.29.0)",
     "jq (>=1.13.0,<2.0.0)",
     "furl (>=2.1.4,<3.0.0)",
     "jinja2 (>=3.0.0,<4.0.0)",
+    "warcio (>=1.7.0,<2.0.0)",
     "ftm-lakehouse @ git+https://github.com/openaleph/ftm-lakehouse.git",
 ]
 
@@ -82,7 +83,6 @@ tag_format = "v$version"
 annotated_tag = true
 legacy_tag_formats = ["$version"]
 update_changelog_on_bump = true
-changelog_start_rev = "v4.2.0"
 
 [build-system]
 requires = ["poetry-core"]

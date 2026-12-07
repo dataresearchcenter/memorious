@@ -66,6 +66,46 @@ poetry run zensical serve
 # `make documentation` builds and syncs the site to S3
 ```
 
+## Documentation conventions
+
+### Docstrings
+
+Keep docstrings and docs short, only the essentials; the audience is developers. No reasoning essays. Inline comments only where the code would surprise otherwise. Docstrings carry `Args` / `Returns` only for public API documented in `docs/` (rendered via mkdocstrings, see `docs/reference/operations.md`); keep their `Example(s):` sections.
+
+Use Google-style docstrings with the canonical section order so mkdocstrings / zensical renders them consistently:
+
+```python
+def fetch(context: Context, data: dict[str, Any]) -> None:
+    """One-line summary, imperative voice.
+
+    Longer description, multi-line if needed.
+
+    Args:
+        context: The crawler context.
+        data: Must contain `url`.
+
+    Returns:
+        (only if not `None`) what is returned.
+
+    Raises:
+        ValueError: when the url can't be fetched.
+    """
+```
+
+- Use `Args`, `Returns` / `Yields` (only one, matching the function), `Raises` – in that order. `Example:` / `Examples:` / `Attributes:` are the other recognized sections; anything else (`Usage:`) is not a section and renders as loose text. Note that griffe parses `Params:` as an alias of `Args`, so the `Params:` sections of the operations (the stage's YAML `params`) currently warn about parameters missing from the signature.
+- Indent the body of each section by 4 spaces under the section header.
+- Backtick code/identifiers in prose. Sphinx roles (`:class:` / `:meth:`) are **not** interpreted – they render literally – so cross-link with mkdocs-autorefs instead: ``[`display`][identifier]``, and only to identifiers mkdocstrings actually renders. Everything else gets plain backticks.
+- Docstrings wrap at the code line length (88), unlike markdown (see below).
+- `poetry run zensical build` must end without warnings (delete `.cache` first – it caches the collected docstrings).
+
+### Dashes
+
+Use the **en-dash** `–` (U+2013) for parenthetical asides and ranges. Do **not** use the em-dash `—` (U+2014). Plain ASCII hyphen-minus `-` is fine for compound words and CLI flag examples. Apply the same rule to user-facing docstrings, markdown docs, and CLI help text.
+
+### Markdown line wrapping
+
+Do **not** hard-wrap prose in markdown files (`.md`). Each paragraph (and each list item) stays on a single logical line so diffs stay clean and editors / renderers handle wrapping. This applies to docs under `docs/`, `README.md`, and this file. Code blocks, tables, badges, and YAML option blocks of `:::` mkdocstrings directives are unaffected.
+
 ## Environment Variables
 
 Key environment variables (test defaults in pyproject.toml `[tool.pytest_env]`):
@@ -105,7 +145,9 @@ memorious/
 │   ├── idle_monitor.py  # Auto-stops the embedded worker when the queue is idle
 │   ├── check.py      # ContextCheck URL/content validation
 │   ├── fetch.py      # Standalone fetch API (fetch, FetchClient)
-│   └── http.py       # httpx-based HTTP client (ContextHttp, ContextHttpResponse)
+│   ├── http.py       # httpx-based HTTP client (ContextHttp, ContextHttpResponse)
+│   ├── warc.py       # WARC sidecar (headers-only revisit + request) per capture
+│   └── cdx.py        # CDX capture index in the `cdx` tag tenant
 ├── operations/       # Built-in stage operations
 └── helpers/          # Utility functions
 ```

@@ -200,7 +200,7 @@ def _compute_file_path(
         dir_part = os.path.dirname(path)
         name_part = os.path.basename(path)
         if not name_part:
-            raise ValueError(f"Could not extract file name from URL path: {url}")
+            name_part = data.get("title") or "index"
 
         # Optionally include domain
         if include_domain:
