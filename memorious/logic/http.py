@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlparse
 import httpx
 from anystore.logic.constants import CHUNK_SIZE
 from banal import is_mapping
+from ftm_lakehouse.core.conventions import path
 from lxml import etree, html
 from normality import guess_file_encoding, stringify
 from rigour.mime import normalize_mimetype, parse_mimetype
@@ -233,15 +234,24 @@ class ContextHttpResponse:
             existing = None
             if self.use_cache and self.request_id:
                 existing = self.context.get_tag(self.request_id)
+            # only revalidate a capture whose body is still archived
+            if existing is not None:
+                content_hash = existing.get("content_hash")
+                if not content_hash or not self.context.archive.exists(content_hash):
+                    existing = None
 
             # Build headers for conditional request
             extra_headers: dict[str, str] = {}
             if existing is not None:
-                last_modified = existing.get("last_modified")
+                if _is_legacy(existing):
+                    headers = existing.get("headers") or {}
+                    last_modified = headers.get("last-modified")
+                    etag = headers.get("etag")
+                else:
+                    last_modified = existing.get("last_modified")
+                    etag = existing.get("etag")
                 if last_modified:
                     extra_headers["If-Modified-Since"] = last_modified
-
-                etag = existing.get("etag")
                 if etag:
                     extra_headers["If-None-Match"] = etag
             # a 304 only refers to the cached capture if it was asked for
@@ -271,16 +281,15 @@ class ContextHttpResponse:
                 follow_redirects=self.follow_redirects,
             )
 
-            if (
-                conditional
-                and response.status_code == 304
-                and self.context.archive.exists(existing["content_hash"])
-            ):
+            if conditional and response.status_code == 304:
                 self.context.log.info(
                     "Using cached HTTP response", url=str(response.url)
                 )
                 response.close()
-                self.apply_data(self._load_cached(existing))
+                if _is_legacy(existing):
+                    self._migrate_capture(existing)
+                else:
+                    self.apply_data(self._load_cached(existing))
             elif self.partial_bytes > 0 and response.status_code == 200:
                 # Server doesn't support Range requests - reset partial state
                 self.context.log.debug(
@@ -355,7 +364,7 @@ class ContextHttpResponse:
             length = temp_path.stat().st_size
             with temp_path.open("rb") as fh:
                 self.context.store_data(fh, checksum=self._content_hash)
-            self._store_capture(length)
+            self._store_capture(self.response, length)
 
             # Cleanup temp file on success
             temp_path.unlink(missing_ok=True)
@@ -374,22 +383,22 @@ class ContextHttpResponse:
 
         return self._content_hash
 
-    def _store_capture(self, length: int) -> None:
+    def _store_capture(self, response: httpx.Response, length: int) -> None:
         """Store the WARC sidecar of the fetched response, index it in the CDX
         and point the HTTP cache tag to it."""
-        assert self.response is not None and self._content_hash is not None
+        assert self._content_hash is not None
         now = datetime.now(timezone.utc)
         self.retrieved_at = now.isoformat()
         request_id = self.request_id
         if request_id is None:
             return
         path = warc_path(request_id, now)
-        warc = build_warc(self.response, self._content_hash, length, now)
+        warc = build_warc(response, self._content_hash, length, now)
         self.context.archive.put_data(self._content_hash, path, warc)
         capture = make_capture(
-            url=str(self.response.url),
-            method=self.response.request.method,
-            status=self.response.status_code,
+            url=str(response.url),
+            method=response.request.method,
+            status=response.status_code,
             mime=self.content_type,
             content_hash=self._content_hash,
             filename=path,
@@ -404,6 +413,22 @@ class ContextHttpResponse:
             self.context.set_tag(
                 request_id, {**capture, "content_hash": self._content_hash}
             )
+
+    def _migrate_capture(self, legacy: dict[str, Any]) -> None:
+        """Store the WARC sidecar and CDX capture of a revalidated (304)
+        memorious <= 4.2 HTTP cache tag, which replaces it."""
+        assert self.request is not None
+        self.apply_data(legacy)
+        blob = path.ArchiveKey(legacy["content_hash"]).blob
+        length = self.context.archive._store.info(blob).size
+        # the original request headers weren't kept
+        response = httpx.Response(
+            legacy["status_code"],
+            headers=legacy.get("headers") or {},
+            request=httpx.Request(self.request.method, legacy["url"]),
+        )
+        self.context.log.info("Migrating cached HTTP response to WARC", url=self.url)
+        self._store_capture(response, length)
 
     def _load_cached(self, existing: dict[str, Any]) -> dict[str, Any]:
         """Load the response state of the capture an HTTP cache tag points to."""
@@ -641,3 +666,8 @@ class ContextHttpResponse:
 
     def __repr__(self) -> str:
         return "<ContextHttpResponse(%s,%s)>" % (self.url, self._content_hash)
+
+
+def _is_legacy(tag: dict[str, Any]) -> bool:
+    """A memorious <= 4.2 HTTP cache tag (serialized response, no WARC sidecar)."""
+    return "filename" not in tag

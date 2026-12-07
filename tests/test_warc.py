@@ -7,6 +7,7 @@ from warcio.archiveiterator import ArchiveIterator
 
 from memorious.logic import cdx
 from memorious.logic.warc import read_warc
+from memorious.util import make_url_key
 
 
 def _records(data: bytes) -> list:
@@ -73,23 +74,94 @@ def test_conditional_request_from_warc(http, httpbin_url):
     assert len(list(cdx.iterate(http.context.cdx, f"{first.request_id}/"))) == 1
 
 
-def test_tag_without_validators_refetches(http, httpbin_url):
-    """A memorious <= 4.2 HTTP cache tag (no validators) leads to a full fetch
-    that rewrites the tag."""
+def test_legacy_tag_migrates_on_304(http, httpbin_url):
+    """A revalidated memorious <= 4.2 HTTP cache tag gets a WARC sidecar and a
+    CDX capture, and is replaced by the new tag."""
+    etag = uuid.uuid4().hex
+    url = f"{httpbin_url}/etag/{etag}"
+    request_id = make_url_key(url)
+    body = b'{"legacy": true}'
+    content_hash = http.context.store_data(body)
+    # as stored by `ContextHttpResponse.serialize()` before the WARC sidecars
+    legacy = {
+        "request_id": request_id,
+        "status_code": 200,
+        "url": url,
+        "content_hash": content_hash,
+        "encoding": None,
+        "headers": {"content-type": "application/json", "etag": f'"{etag}"'},
+        "retrieved_at": None,
+    }
+    http.context.set_tag(request_id, legacy)
+
+    response = http.get(url)
+    # 304 against the legacy tag's validators, served from the archive
+    assert response._response is None
+    assert response.status_code == 200
+    assert response.content_hash == content_hash
+    assert response.raw == body
+    assert response.retrieved_at is not None
+
+    captures = list(cdx.iterate(http.context.cdx, f"{request_id}/"))
+    assert len(captures) == 1
+    _, capture = captures[0]
+    assert capture["url"] == url
+    assert capture["mime"] == "application/json"
+    tag = http.context.get_tag(request_id)
+    assert tag["filename"] == capture["filename"]
+    assert tag["etag"] == f'"{etag}"'
+    warc = http.context.archive.get_data(content_hash, capture["filename"])
+    (rtype, rheaders, rhttp), (qtype, *_) = _records(warc)
+    assert rtype == "revisit"
+    assert rheaders.get_header("WARC-Payload-Digest") == f"sha256:{content_hash}"
+    assert rhttp.get_header("Content-Length") == str(len(body))
+    assert qtype == "request"
+
+    # from now on the new tag is used
+    again = http.get(url)
+    assert again._response is None
+    assert again.raw == body
+    assert len(list(cdx.iterate(http.context.cdx, f"{request_id}/"))) == 1
+
+
+def test_legacy_tag_without_validators_refetches(http, httpbin_url):
     url = f"{httpbin_url}/etag/{uuid.uuid4().hex}"
     first = http.get(url)
-    http.context.set_tag(first.request_id, first.serialize())
+    legacy = first.serialize()
+    legacy["headers"] = {
+        k: v for k, v in legacy["headers"].items() if k not in ("etag", "last-modified")
+    }
+    http.context.set_tag(first.request_id, legacy)
 
+    second = http.get(url)
+    assert second._response is not None
+    assert second.status_code == 200
+    assert second.content_hash == first.content_hash
+    assert http.context.get_tag(first.request_id)["filename"]
+
+
+def test_tag_without_archived_body_refetches(http, httpbin_url):
+    url = f"{httpbin_url}/etag/{uuid.uuid4().hex}"
+    first = http.get(url)
+    tag = http.context.get_tag(first.request_id)
+    http.context.set_tag(first.request_id, {**tag, "content_hash": "0" * 64})
+
+    second = http.get(url)
+    # no conditional request, so no 304 without a body to serve
+    assert second._response is not None
+    assert second.status_code == 200
+    assert second.content_hash == first.content_hash
+    assert http.context.get_tag(first.request_id)["content_hash"] == first.content_hash
+
+
+def test_unrequested_304_is_not_cached(http, httpbin_url):
+    """A 304 that memorious didn't ask for is not served from the cache tag."""
+    url = f"{httpbin_url}/etag/{uuid.uuid4().hex}"
+    http.cache = False
+    first = http.get(url)
     second = http.get(url, headers={"If-None-Match": first.headers["etag"]})
-    # a 304 that memorious didn't ask for is not served from the cache tag
     assert second._response is not None
     assert second.status_code == 304
-
-    third = http.get(url)
-    assert third._response is not None
-    assert third.status_code == 200
-    assert third.content_hash == first.content_hash
-    assert http.context.get_tag(first.request_id)["filename"]
 
 
 def test_no_cache_tag_without_http_cache(http, httpbin_url):
