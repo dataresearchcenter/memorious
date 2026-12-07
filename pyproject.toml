@@ -83,7 +83,6 @@ tag_format = "v$version"
 annotated_tag = true
 legacy_tag_formats = ["$version"]
 update_changelog_on_bump = true
-changelog_start_rev = "v4.2.0"
 
 [build-system]
 requires = ["poetry-core"]
