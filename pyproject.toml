@@ -31,7 +31,7 @@ dependencies = [
     "ftmq (>=5.5.0,<6.0.0)",
     "anystore (>=1.7.0,<2.0.0)",
     "openaleph-procrastinate @ git+https://github.com/openaleph/openaleph-procrastinate",
-    "httpx (>=0.28.1,<0.29.0)",
+    "httpx (>=0.28.1,<0.30.0)",
     "jq (>=1.13.0,<2.0.0)",
     "furl (>=2.1.4,<3.0.0)",
     "jinja2 (>=3.0.0,<4.0.0)",
